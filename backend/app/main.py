@@ -131,11 +131,11 @@ def create_app() -> FastAPI:
     # --------------------------------------------------
 
     frontend_origins = [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "https://smart-food-waste-prediction-and-sur-five.vercel.app",
-    ]
-
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://smart-food-waste-prediction-and-sur-five.vercel.app",
+    "https://smart-food-waste-prediction-and-surplus-git-be586f-terra-tech3.vercel.app",
+]
     allowed_origins = list(
         dict.fromkeys(
             app_settings.cors_origin_list + frontend_origins
