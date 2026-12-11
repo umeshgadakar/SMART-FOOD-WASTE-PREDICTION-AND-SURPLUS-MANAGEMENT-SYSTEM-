@@ -52,9 +52,6 @@ def ensure_model_exists():
     """
     Train the demand prediction model if the model
     artifact does not already exist.
-
-    Runs in a background thread so FastAPI startup
-    is not blocked by database access or ML training.
     """
 
     if MODEL_PATH.exists():
@@ -64,13 +61,10 @@ def ensure_model_exists():
     try:
         logger.info("Starting background demand model training...")
 
-        # Supabase connection remains active.
         supabase = get_supabase_admin()
 
-        # Retrieve application settings from Supabase.
         app_cfg = get_app_settings(supabase)
 
-        # Train model and record training metrics.
         metrics = train_and_record(
             supabase,
             kg_per_meal=app_cfg["kg_per_meal"],
@@ -98,8 +92,6 @@ async def lifespan(_app: FastAPI):
 
     logger.info("FreshPlate API starting...")
 
-    # Start ML training in the background.
-    # Do not block FastAPI startup.
     if not MODEL_PATH.exists():
 
         _app.state.model_training_task = asyncio.create_task(
@@ -138,9 +130,21 @@ def create_app() -> FastAPI:
     # CORS CONFIGURATION
     # --------------------------------------------------
 
+    frontend_origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://smart-food-waste-prediction-and-sur-five.vercel.app",
+    ]
+
+    allowed_origins = list(
+        dict.fromkeys(
+            app_settings.cors_origin_list + frontend_origins
+        )
+    )
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=app_settings.cors_origin_list,
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
