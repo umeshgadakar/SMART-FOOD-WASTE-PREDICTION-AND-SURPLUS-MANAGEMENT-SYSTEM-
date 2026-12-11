@@ -1,0 +1,24 @@
+# Dependencies & virtual environments
+node_modules/
+venv/
+backend/venv/
+.venv/
+
+# Build outputs & caches
+dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment secrets (never commit)
+.env
+.env.local
+.env.*.local
+backend/.env
+
+# Runtime ML artifacts
+backend/app/ml/model_store/*.joblib
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

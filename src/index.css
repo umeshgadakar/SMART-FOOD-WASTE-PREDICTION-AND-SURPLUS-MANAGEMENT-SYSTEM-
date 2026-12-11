@@ -1,0 +1,180 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --fp-maroon: #7A2B4B;
+  --fp-maroon-hover: #5E1F39;
+  --fp-heading: #8C2447;
+  --fp-cream: #FDF1EA;
+  --fp-card: #FFF9F5;
+  --fp-card-soft: #FFF3EC;
+  --fp-blush: #F6D5D0;
+  --fp-copper: #C9915F;
+  --fp-body: #3B2A2F;
+  --fp-muted: #6F5A60;
+
+  --fp-fresh: #4F8A5B;
+  --fp-soon: #D9942B;
+  --fp-expired: #B3303A;
+
+  --fp-chart-maroon: #7A2B4B;
+  --fp-chart-copper: #C9915F;
+  --fp-chart-sage: #4F8A5B;
+  --fp-chart-blush: #DF9E96;
+  --fp-chart-plum: #582947;
+}
+
+.dark {
+  --fp-maroon: #9E4367;
+  --fp-maroon-hover: #B8567B;
+  --fp-heading: #F7D8DF;
+  --fp-cream: #1E1218;
+  --fp-card: #2A1A22;
+  --fp-card-soft: #311F28;
+  --fp-blush: #442A36;
+  --fp-copper: #D6A274;
+  --fp-body: #FDF1EA;
+  --fp-muted: #CBB6BD;
+
+  --fp-fresh: #6FA97B;
+  --fp-soon: #E3A74A;
+  --fp-expired: #DF6670;
+}
+
+@layer base {
+  html {
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    line-height: 1.6;
+    scroll-behavior: smooth;
+    background-color: var(--fp-cream);
+    color: var(--fp-body);
+    font-variant-numeric: lining-nums tabular-nums;
+    font-feature-settings: "lnum" 1, "tnum" 1;
+  }
+
+  body,
+  table,
+  input,
+  select,
+  textarea,
+  button,
+  svg text {
+    font-variant-numeric: lining-nums tabular-nums;
+    font-feature-settings: "lnum" 1, "tnum" 1;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Playfair Display', Georgia, serif;
+    line-height: 1.2;
+  }
+
+  /* Accessible maroon focus ring */
+  *:focus-visible {
+    outline: 2px solid var(--fp-maroon);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .eyebrow-label {
+    font-family: 'DM Sans', system-ui, sans-serif;
+    font-size: 12px;
+    line-height: 1.4;
+    font-weight: 600;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--fp-copper);
+  }
+
+  .num-tabular {
+    font-variant-numeric: lining-nums tabular-nums;
+    font-feature-settings: "lnum" 1, "tnum" 1;
+  }
+
+  .animate-slide-in {
+    animation: slideInRow 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .cream-shimmer {
+    background: linear-gradient(
+      90deg,
+      rgba(246, 213, 208, 0.35) 25%,
+      rgba(255, 249, 245, 0.92) 50%,
+      rgba(246, 213, 208, 0.35) 75%
+    );
+    background-size: 200% 100%;
+    animation: creamShimmer 1.8s infinite linear;
+  }
+
+  .dark .cream-shimmer {
+    background: linear-gradient(
+      90deg,
+      rgba(68, 42, 54, 0.5) 25%,
+      rgba(86, 54, 69, 0.85) 50%,
+      rgba(68, 42, 54, 0.5) 75%
+    );
+    background-size: 200% 100%;
+    animation: creamShimmer 1.8s infinite linear;
+  }
+}
+
+@keyframes slideInRow {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(122, 43, 75, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(122, 43, 75, 0.45);
+}
+
+/* Print styles for client-side report PDF export */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #3B2A2F !important;
+  }
+  .print-only-full {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+}
