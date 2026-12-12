@@ -8,11 +8,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
-from app.core.errors import register_exception_handlers
-from app.db.supabase_client import get_supabase_admin
-from app.ml.train import MODEL_PATH, train_and_record
+from app.core.errors import AppError, build_error_payload, register_exception_handlers
+from app.db.supabase_client import get_supabase_admin, is_multi_kitchen_ready
+from app.ml.train import MODEL_PATH, get_model_path, train_and_record
 
 from app.routers import (
     alerts,
@@ -50,36 +51,69 @@ request_logger = logging.getLogger("freshplate.requests")
 
 def ensure_model_exists():
     """
-    Train the demand prediction model if the model
-    artifact does not already exist.
+    Check database migration state and train missing demand prediction models
+    non-fatally from historical entries.
     """
-
-    if MODEL_PATH.exists():
-        logger.info("Existing demand model found.")
-        return
-
     try:
-        logger.info("Starting background demand model training...")
-
         supabase = get_supabase_admin()
+        if not is_multi_kitchen_ready(supabase):
+            logger.warning(
+                "Supabase table 'public.kitchens' is missing. Run backend/sql/migration_latest.sql "
+                "in the Supabase SQL Editor to enable multi-kitchen features; running in "
+                "single-kitchen compatibility mode."
+            )
+            if MODEL_PATH.exists():
+                logger.info("Existing demand model found.")
+                return
+            app_cfg = get_app_settings(supabase, "")
+            metrics = train_and_record(
+                supabase,
+                kitchen_id="",
+                kg_per_meal=app_cfg["kg_per_meal"],
+            )
+            logger.info(
+                "Legacy demand model trained: %s (rows=%s)",
+                metrics.get("model_name"),
+                metrics.get("rows_used"),
+            )
+            return
 
-        app_cfg = get_app_settings(supabase)
-
-        metrics = train_and_record(
-            supabase,
-            kg_per_meal=app_cfg["kg_per_meal"],
+        kitchens = (
+            supabase.table("kitchens")
+            .select("id, kg_per_meal")
+            .execute()
+            .data
+            or []
         )
-
-        logger.info(
-            "Demand model training completed: %s (rows=%s)",
-            metrics.get("model_name"),
-            metrics.get("rows_used"),
-        )
-
+        for kitchen in kitchens:
+            k_id = str(kitchen["id"])
+            if get_model_path(k_id).exists():
+                continue
+            kg_per_meal = float(kitchen.get("kg_per_meal") or 0.45)
+            try:
+                metrics = train_and_record(
+                    supabase,
+                    kitchen_id=k_id,
+                    kg_per_meal=kg_per_meal,
+                )
+                logger.info(
+                    "Trained demand model for kitchen %s: %s (rows=%s)",
+                    k_id,
+                    metrics.get("model_name"),
+                    metrics.get("rows_used"),
+                )
+            except AppError as exc:
+                if exc.code == "insufficient_data":
+                    logger.info(
+                        "Kitchen %s in cold-start (<14 days); using moving average fallback.",
+                        k_id,
+                    )
+                else:
+                    raise
     except Exception:
         logger.exception(
-            "Background model training failed. "
-            "Predictions can use the moving-average fallback."
+            "Background model training check failed. "
+            "Predictions will use the moving-average fallback."
         )
 
 
@@ -92,14 +126,9 @@ async def lifespan(_app: FastAPI):
 
     logger.info("FreshPlate API starting...")
 
-    if not MODEL_PATH.exists():
-
-        _app.state.model_training_task = asyncio.create_task(
-            asyncio.to_thread(ensure_model_exists)
-        )
-
-    else:
-        logger.info("Demand model artifact already exists.")
+    _app.state.model_training_task = asyncio.create_task(
+        asyncio.to_thread(ensure_model_exists)
+    )
 
     yield
 
@@ -127,42 +156,31 @@ def create_app() -> FastAPI:
     )
 
     # --------------------------------------------------
-    # CORS CONFIGURATION
+    # EXCEPTION HANDLERS
     # --------------------------------------------------
 
-    frontend_origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "https://smart-food-waste-prediction-and-sur-five.vercel.app",
-    "https://smart-food-waste-prediction-and-surplus-git-be586f-terra-tech3.vercel.app",
-]
-    allowed_origins = list(
-        dict.fromkeys(
-            app_settings.cors_origin_list + frontend_origins
-        )
-    )
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=allowed_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    register_exception_handlers(app)
 
     # --------------------------------------------------
-    # REQUEST LOGGING
+    # REQUEST LOGGING & SAFE ERROR ENVELOPE (INSIDE CORS)
     # --------------------------------------------------
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
-
         start = time.perf_counter()
-
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            logger.exception("Unhandled backend exception: %s", exc)
+            response = JSONResponse(
+                status_code=500,
+                content=build_error_payload(
+                    detail="An unexpected server error occurred.",
+                    code="internal_error",
+                ),
+            )
 
         elapsed_ms = (time.perf_counter() - start) * 1000
-
         request_logger.info(
             "%s %s %s (%.1fms)",
             request.method,
@@ -170,14 +188,20 @@ def create_app() -> FastAPI:
             response.status_code,
             elapsed_ms,
         )
-
         return response
 
     # --------------------------------------------------
-    # EXCEPTION HANDLERS
+    # CORS CONFIGURATION (OUTERMOST MIDDLEWARE SO ALL RESPONSES KEEP CORS)
     # --------------------------------------------------
 
-    register_exception_handlers(app)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.cors_origin_list,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1):(5173|5174|4173)$",
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     # --------------------------------------------------
     # API ROUTERS

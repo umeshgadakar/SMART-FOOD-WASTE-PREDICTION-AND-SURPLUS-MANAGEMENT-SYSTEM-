@@ -120,13 +120,13 @@ export function AuthProvider({ children }) {
     if (!user) return null;
     const updated = await apiUpdateProfile({
       fullName: patch.fullName ?? patch.name ?? user.fullName,
-      kitchenName: patch.kitchenName ?? patch.kitchen ?? user.kitchenName,
     });
     const merged = {
       ...user,
       ...updated,
       fullName: updated.fullName || user.fullName,
       name: updated.fullName || user.fullName,
+      kitchenId: updated.kitchenId || user.kitchenId,
       kitchenName: updated.kitchenName || user.kitchenName,
       kitchen: updated.kitchenName || user.kitchenName,
     };
@@ -134,6 +134,23 @@ export function AuthProvider({ children }) {
     writeSession(token, merged);
     return merged;
   };
+
+  const updateUserKitchen = useCallback(
+    ({ name, joinCode }) => {
+      setUser((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          kitchenName: name ?? prev.kitchenName,
+          kitchen: name ?? prev.kitchen,
+          joinCode: joinCode !== undefined ? joinCode : prev.joinCode,
+        };
+        writeSession(token, next);
+        return next;
+      });
+    },
+    [token]
+  );
 
   return (
     <AuthContext.Provider
@@ -145,6 +162,7 @@ export function AuthProvider({ children }) {
         register,
         logout,
         saveProfile,
+        updateUserKitchen,
       }}
     >
       {children}

@@ -5,7 +5,7 @@ import pandas as pd
 
 from app.core.cache import cached_call, run_concurrently
 from app.core.config import today_in_tz
-from app.db.supabase_client import fetch_all_rows
+from app.db.supabase_client import apply_kitchen_scope, fetch_all_rows
 from app.services.cost_service import get_app_settings, get_price_map, resolve_price
 from app.services.inventory_service import list_inventory
 
@@ -26,18 +26,24 @@ def _priority_for_saving(saving_inr: float) -> str:
     return "low"
 
 
-def _build_all_insights(supabase: Any) -> list[dict[str, Any]]:
+def _build_all_insights(supabase: Any, kitchen_id: str) -> list[dict[str, Any]]:
     today = today_in_tz()
-    cache_key = f"insights_all:{today.isoformat()}"
+    cache_key = f"k:{kitchen_id}:insights_all:{today.isoformat()}"
 
     def _load() -> list[dict[str, Any]]:
         window_start = today - timedelta(days=14)
         data = run_concurrently(
             {
-                "settings": lambda: get_app_settings(supabase),
-                "price_map": lambda: get_price_map(supabase),
+                "settings": lambda: get_app_settings(supabase, kitchen_id),
+                "price_map": lambda: get_price_map(supabase, kitchen_id),
                 "dishes": lambda: (
-                    supabase.table("dishes").select("id, name").execute().data or []
+                    apply_kitchen_scope(
+                        supabase.table("dishes").select("id, name"),
+                        kitchen_id,
+                    )
+                    .execute()
+                    .data
+                    or []
                 ),
                 "entries": lambda: fetch_all_rows(
                     supabase,
@@ -47,8 +53,9 @@ def _build_all_insights(supabase: Any) -> list[dict[str, Any]]:
                     gte_val=window_start.isoformat(),
                     lte_col="entry_date",
                     lte_val=today.isoformat(),
+                    eq_filters={"kitchen_id": kitchen_id},
                 ),
-                "inventory": lambda: list_inventory(supabase, sort_by="expiry_asc"),
+                "inventory": lambda: list_inventory(supabase, kitchen_id, sort_by="expiry_asc"),
             }
         )
 
@@ -192,10 +199,11 @@ def _build_all_insights(supabase: Any) -> list[dict[str, Any]]:
 
 def generate_insights(
     supabase: Any,
+    kitchen_id: str,
     meal_type: str | None = None,
     priority: str | None = None,
 ) -> list[dict[str, Any]]:
-    insights = _build_all_insights(supabase)
+    insights = _build_all_insights(supabase, kitchen_id)
     if meal_type and meal_type != "All":
         insights = [i for i in insights if i["meal_type"].lower() == meal_type.lower()]
     if priority and priority != "All":

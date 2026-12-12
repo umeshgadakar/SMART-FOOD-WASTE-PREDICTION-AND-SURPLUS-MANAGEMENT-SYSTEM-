@@ -34,14 +34,23 @@ def cached_call(
     return value
 
 
-def clear_data_cache(supabase: Any | None = None) -> None:
-    """Invalidate all cached read-only results (called on any write operation)."""
+def clear_data_cache(
+    supabase: Any | None = None,
+    kitchen_id: str | None = None,
+) -> None:
+    """Invalidate cached read-only results, optionally scoped to a single kitchen."""
+    prefix = f"k:{kitchen_id}:" if kitchen_id else None
     with _lock:
-        if supabase is None:
+        if supabase is None and prefix is None:
             _data_cache.clear()
         else:
-            target_id = id(supabase)
-            keys_to_delete = [k for k in _data_cache if k[0] == target_id]
+            target_id = id(supabase) if supabase is not None else None
+            keys_to_delete = [
+                k
+                for k in _data_cache
+                if (target_id is None or k[0] == target_id)
+                and (prefix is None or k[1].startswith(prefix))
+            ]
             for k in keys_to_delete:
                 _data_cache.pop(k, None)
 

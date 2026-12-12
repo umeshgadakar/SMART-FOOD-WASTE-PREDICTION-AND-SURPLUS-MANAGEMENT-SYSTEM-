@@ -71,7 +71,7 @@ export const NAV_ITEMS = [
     label: 'Settings & Profile',
     shortLabel: 'Settings',
     icon: Settings,
-    roles: ['manager'],
+    roles: ['staff', 'manager'],
     group: 'ACCOUNT',
   },
 ];

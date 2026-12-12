@@ -6,7 +6,12 @@ from fastapi import APIRouter, Depends
 from app.core.cache import cached_call, clear_data_cache, run_concurrently
 from app.core.errors import AppError
 from app.core.security import CurrentUser, get_current_user, require_manager
-from app.db.supabase_client import fetch_all_rows, get_supabase
+from app.db.supabase_client import (
+    apply_kitchen_scope,
+    fetch_all_rows,
+    get_supabase,
+    with_kitchen_payload,
+)
 from app.ml.predict import predict_demand
 from app.ml.train import train_and_record
 from app.schemas.predict import ModelMetricsResponse, PredictRequest, PredictResponse
@@ -21,15 +26,22 @@ def run_prediction(
     current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
+    kitchen_id = current_user.kitchen_id
     history_start = payload.date - timedelta(days=45)
     history_end = payload.date - timedelta(days=1)
 
     def _load_predict_context() -> dict[str, Any]:
         ctx = run_concurrently(
             {
-                "settings": lambda: get_app_settings(supabase),
+                "settings": lambda: get_app_settings(supabase, kitchen_id),
                 "dishes": lambda: (
-                    supabase.table("dishes").select("id, name").execute().data or []
+                    apply_kitchen_scope(
+                        supabase.table("dishes").select("id, name"),
+                        kitchen_id,
+                    )
+                    .execute()
+                    .data
+                    or []
                 ),
                 "entries": lambda: fetch_all_rows(
                     supabase,
@@ -41,6 +53,7 @@ def run_prediction(
                     gte_val=history_start.isoformat(),
                     lte_col="entry_date",
                     lte_val=history_end.isoformat(),
+                    eq_filters={"kitchen_id": kitchen_id},
                 ),
             }
         )
@@ -56,7 +69,7 @@ def run_prediction(
 
     data = cached_call(
         supabase,
-        f"predict_ctx:{history_start.isoformat()}:{history_end.isoformat()}",
+        f"k:{kitchen_id or 'legacy'}:predict_ctx:{history_start.isoformat()}:{history_end.isoformat()}",
         _load_predict_context,
     )
     settings = data["settings"]
@@ -70,17 +83,21 @@ def run_prediction(
         meal_type=payload.meal_type,
         special_event=payload.special_event,
         kg_per_meal=settings["kg_per_meal"],
+        kitchen_id=kitchen_id or None,
     )
 
     supabase.table("prediction_logs").insert(
-        {
-            "target_date": payload.date.isoformat(),
-            "meal_type": payload.meal_type,
-            "predicted_meals": result["predicted_meals"],
-            "recommended_kg": result["recommended_quantity_kg"],
-            "model_version": result["model_version"],
-            "created_by": current_user.id,
-        }
+        with_kitchen_payload(
+            {
+                "target_date": payload.date.isoformat(),
+                "meal_type": payload.meal_type,
+                "predicted_meals": result["predicted_meals"],
+                "recommended_kg": result["recommended_quantity_kg"],
+                "model_version": result["model_version"],
+                "created_by": current_user.id,
+            },
+            kitchen_id,
+        )
     ).execute()
 
     return result
@@ -88,13 +105,15 @@ def run_prediction(
 
 @router.get("/model/metrics", response_model=ModelMetricsResponse)
 def get_model_metrics(
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
     res = (
-        supabase.table("model_runs")
-        .select(
-            "id, trained_at, model_name, mae, rmse, baseline_mae, baseline_rmse, rows_used, is_active"
+        apply_kitchen_scope(
+            supabase.table("model_runs").select(
+                "id, trained_at, model_name, mae, rmse, baseline_mae, baseline_rmse, rows_used, is_active"
+            ),
+            current_user.kitchen_id,
         )
         .order("trained_at", desc=True)
         .limit(1)
@@ -123,12 +142,16 @@ def get_model_metrics(
 
 @router.post("/model/retrain", response_model=ModelMetricsResponse)
 def retrain_model(
-    _manager: CurrentUser = Depends(require_manager),
+    manager: CurrentUser = Depends(require_manager),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
-    settings = get_app_settings(supabase)
-    row = train_and_record(supabase, kg_per_meal=settings["kg_per_meal"])
-    clear_data_cache(supabase)
+    settings = get_app_settings(supabase, manager.kitchen_id)
+    row = train_and_record(
+        supabase,
+        kitchen_id=manager.kitchen_id,
+        kg_per_meal=settings["kg_per_meal"],
+    )
+    clear_data_cache(supabase, manager.kitchen_id or None)
     return {
         "id": str(row.get("id")) if row.get("id") else None,
         "trained_at": row["trained_at"],

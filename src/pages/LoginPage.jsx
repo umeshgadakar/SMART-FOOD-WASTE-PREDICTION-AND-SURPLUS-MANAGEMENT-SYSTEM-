@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, Leaf } from 'lucide-react';
+import { Building2, Eye, EyeOff, KeyRound, Leaf, ShieldCheck, UserCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import Button from '../components/Button';
@@ -10,7 +10,10 @@ import BotanicalBackground from '../components/BotanicalBackground';
 
 export default function LoginPage() {
   const [mode, setMode] = useState('login');
+  const [role, setRole] = useState('staff');
   const [fullName, setFullName] = useState('');
+  const [kitchenName, setKitchenName] = useState('');
+  const [joinCode, setJoinCode] = useState('');
   const [email, setEmail] = useState('staff@freshplate.in');
   const [password, setPassword] = useState('password123');
   const [showPassword, setShowPassword] = useState(false);
@@ -23,8 +26,16 @@ export default function LoginPage() {
 
   const validate = () => {
     const next = {};
-    if (mode === 'register' && fullName.trim().length < 2) {
-      next.fullName = 'Please enter your full name.';
+    if (mode === 'register') {
+      if (fullName.trim().length < 2) {
+        next.fullName = 'Please enter your full name.';
+      }
+      if (role === 'manager' && kitchenName.trim().length < 2) {
+        next.kitchenName = 'Enter your Kitchen / Hotel name (at least 2 characters).';
+      }
+      if (role === 'staff' && joinCode.trim().length < 4) {
+        next.joinCode = 'Enter the 6-character join code from your manager.';
+      }
     }
     if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       next.email = 'Enter a valid email address.';
@@ -46,8 +57,18 @@ export default function LoginPage() {
         const loggedUser = await login({ email, password });
         showToast(`Welcome back, ${loggedUser.fullName || loggedUser.name}!`, 'success');
       } else {
-        const newUser = await register({ fullName, email, password });
-        showToast(`Account created for ${newUser.fullName || newUser.name}.`, 'success');
+        const newUser = await register({
+          fullName,
+          email,
+          password,
+          role,
+          kitchenName: role === 'manager' ? kitchenName : undefined,
+          joinCode: role === 'staff' ? joinCode.trim().toUpperCase() : undefined,
+        });
+        showToast(
+          `Welcome to ${newUser.kitchenName}, ${newUser.fullName || newUser.name}!`,
+          'success'
+        );
       }
       navigate('/', { replace: true });
     } catch (err) {
@@ -68,6 +89,15 @@ export default function LoginPage() {
     setEmail(demoRole === 'manager' ? 'manager@freshplate.in' : 'staff@freshplate.in');
     setPassword('password123');
     setErrors({});
+  };
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setErrors({});
+    if (nextMode === 'register' && (email === 'staff@freshplate.in' || email === 'manager@freshplate.in')) {
+      setEmail('');
+      setPassword('');
+    }
   };
 
   return (
@@ -96,10 +126,7 @@ export default function LoginPage() {
           <div className="mb-6 grid grid-cols-2 rounded-full border border-copper/25 bg-cream p-1 dark:border-copper/20 dark:bg-surface-darkElevated">
             <button
               type="button"
-              onClick={() => {
-                setMode('login');
-                setErrors({});
-              }}
+              onClick={() => switchMode('login')}
               className={`min-h-[42px] rounded-full text-[12px] font-semibold uppercase tracking-[0.14em] transition-all ${
                 mode === 'login'
                   ? 'bg-maroon text-cream shadow-sm'
@@ -110,10 +137,7 @@ export default function LoginPage() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setMode('register');
-                setErrors({});
-              }}
+              onClick={() => switchMode('register')}
               className={`min-h-[42px] rounded-full text-[12px] font-semibold uppercase tracking-[0.14em] transition-all ${
                 mode === 'register'
                   ? 'bg-maroon text-cream shadow-sm'
@@ -126,14 +150,89 @@ export default function LoginPage() {
 
           <form onSubmit={handleSubmit} noValidate className="space-y-4">
             {mode === 'register' && (
-              <Input
-                label="Full Name"
-                placeholder="e.g. Rohan Kulkarni"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                error={errors.fullName}
-                required
-              />
+              <>
+                <div>
+                  <span className="mb-1.5 block text-[13px] font-medium text-ink dark:text-cream">
+                    Account Role <span className="ml-0.5 text-maroon">*</span>
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Select account role"
+                    className="grid grid-cols-2 gap-2.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRole('staff');
+                        setErrors((prev) => ({ ...prev, kitchenName: undefined, form: undefined }));
+                      }}
+                      aria-pressed={role === 'staff'}
+                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-[14px] font-medium transition-all ${
+                        role === 'staff'
+                          ? 'border-maroon bg-blush/70 text-maroon shadow-xs dark:border-copper dark:bg-blush/25 dark:text-cream'
+                          : 'border-copper/25 bg-cream text-ink-muted hover:border-maroon/40 hover:text-maroon dark:border-copper/20 dark:bg-surface-darkElevated'
+                      }`}
+                    >
+                      <UserCheck className="h-4 w-4 text-copper" aria-hidden="true" />
+                      <span>Staff</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRole('manager');
+                        setErrors((prev) => ({ ...prev, joinCode: undefined, form: undefined }));
+                      }}
+                      aria-pressed={role === 'manager'}
+                      className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-[14px] font-medium transition-all ${
+                        role === 'manager'
+                          ? 'border-maroon bg-blush/70 text-maroon shadow-xs dark:border-copper dark:bg-blush/25 dark:text-cream'
+                          : 'border-copper/25 bg-cream text-ink-muted hover:border-maroon/40 hover:text-maroon dark:border-copper/20 dark:bg-surface-darkElevated'
+                      }`}
+                    >
+                      <ShieldCheck className="h-4 w-4 text-copper" aria-hidden="true" />
+                      <span>Manager</span>
+                    </button>
+                  </div>
+                </div>
+
+                <Input
+                  label="Full Name"
+                  placeholder="e.g. Rohan Kulkarni"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  error={errors.fullName}
+                  required
+                />
+
+                {role === 'manager' ? (
+                  <Input
+                    label="Kitchen / Hotel Name"
+                    placeholder="e.g. South Campus Hostel Mess"
+                    value={kitchenName}
+                    onChange={(e) => setKitchenName(e.target.value)}
+                    error={errors.kitchenName}
+                    hint="Creates a dedicated kitchen workspace with a shareable join code."
+                    rightElement={
+                      <Building2 className="mr-2 h-4 w-4 text-copper" aria-hidden="true" />
+                    }
+                    required
+                  />
+                ) : (
+                  <Input
+                    label="Kitchen Join Code"
+                    placeholder="e.g. NCH101"
+                    value={joinCode}
+                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                    error={errors.joinCode}
+                    hint="Ask your kitchen manager for the 6-character code."
+                    rightElement={
+                      <KeyRound className="mr-2 h-4 w-4 text-copper" aria-hidden="true" />
+                    }
+                    className="uppercase tracking-[0.18em]"
+                    required
+                  />
+                )}
+              </>
             )}
 
             <Input

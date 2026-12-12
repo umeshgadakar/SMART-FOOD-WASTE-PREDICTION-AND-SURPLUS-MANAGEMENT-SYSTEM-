@@ -46,10 +46,14 @@ function normalizeUser(u) {
     name: u.fullName || u.name,
     email: u.email,
     role: u.role,
-    kitchenName: u.kitchenName || u.kitchen || 'North Campus Hostel',
-    kitchen: u.kitchenName || u.kitchen || 'North Campus Hostel',
+    kitchenId: u.kitchenId || 'kitchen-1',
+    kitchenName: u.kitchenName || u.kitchen || settingsStore.kitchenName || 'North Campus Hostel',
+    kitchen: u.kitchenName || u.kitchen || settingsStore.kitchenName || 'North Campus Hostel',
+    joinCode: u.role === 'manager' ? (settingsStore.joinCode || 'NCH101') : null,
   };
 }
+
+let mockJoinCode = 'NCH101';
 
 export const mockStore = {
   async login({ email, password }) {
@@ -66,13 +70,23 @@ export const mockStore = {
     };
   },
 
-  async register({ fullName, name, email, password, role = 'staff' }) {
+  async register({ fullName, name, email, password, role = 'staff', kitchenName, joinCode }) {
     await delay(180);
     const normalizedEmail = email.trim().toLowerCase();
     if (usersStore.some((u) => u.email.toLowerCase() === normalizedEmail)) {
       throw new Error('An account with this email already exists.');
     }
+    if (role === 'staff' && (joinCode || '').trim().toUpperCase() !== mockJoinCode) {
+      const err = new Error('Invalid kitchen join code.');
+      err.field = 'joinCode';
+      throw err;
+    }
     const displayName = (fullName || name || '').trim();
+    const assignedKitchen = role === 'manager' ? (kitchenName || 'New Kitchen').trim() : settingsStore.kitchenName;
+    if (role === 'manager') {
+      settingsStore.kitchenName = assignedKitchen;
+      mockJoinCode = `K${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    }
     const created = {
       id: `u-${Date.now()}`,
       name: displayName,
@@ -80,8 +94,9 @@ export const mockStore = {
       email: normalizedEmail,
       password,
       role,
-      kitchen: 'North Campus Hostel',
-      kitchenName: 'North Campus Hostel',
+      kitchenId: 'kitchen-1',
+      kitchen: assignedKitchen,
+      kitchenName: assignedKitchen,
     };
     usersStore.push(created);
     const user = normalizeUser(created);
@@ -637,15 +652,63 @@ export const mockStore = {
     return this.getPrices();
   },
 
-  async updateProfile({ fullName, kitchenName }) {
+  async updateProfile({ fullName }) {
     await delay(80);
     return {
       id: usersStore[0].id,
       fullName,
       name: fullName,
       role: usersStore[0].role,
-      kitchenName,
-      kitchen: kitchenName,
+      kitchenId: 'kitchen-1',
+      kitchenName: settingsStore.kitchenName,
+      kitchen: settingsStore.kitchenName,
     };
+  },
+
+  async getKitchen() {
+    await delay(80);
+    return {
+      id: 'kitchen-1',
+      name: settingsStore.kitchenName,
+      joinCode: mockJoinCode,
+      alertThresholdDays: settingsStore.alertThresholdDays,
+      kgPerMeal: settingsStore.kgPerMeal,
+      defaultPricePerKg: settingsStore.defaultPricePerKg,
+    };
+  },
+
+  async updateKitchen(payload) {
+    await delay(80);
+    if (payload.name) settingsStore.kitchenName = payload.name.trim();
+    if (payload.alertThresholdDays !== undefined) {
+      settingsStore.alertThresholdDays = Number(payload.alertThresholdDays);
+    }
+    if (payload.kgPerMeal !== undefined) {
+      settingsStore.kgPerMeal = Number(payload.kgPerMeal);
+    }
+    if (payload.defaultPricePerKg !== undefined) {
+      settingsStore.defaultPricePerKg = Number(payload.defaultPricePerKg);
+    }
+    return this.getKitchen();
+  },
+
+  async getKitchenTeam() {
+    await delay(80);
+    return {
+      joinCode: mockJoinCode,
+      kitchenName: settingsStore.kitchenName,
+      members: usersStore.map((u) => ({
+        id: u.id,
+        fullName: u.fullName || u.name,
+        role: u.role,
+        createdAt: '2026-01-01T00:00:00Z',
+      })),
+    };
+  },
+
+  async regenerateJoinCode() {
+    await delay(80);
+    mockJoinCode = `K${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    return { joinCode: mockJoinCode };
   },
 };

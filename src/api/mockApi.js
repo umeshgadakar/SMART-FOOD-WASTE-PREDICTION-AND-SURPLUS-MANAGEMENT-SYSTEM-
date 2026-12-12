@@ -6,13 +6,15 @@ const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
 function normalizeUser(user) {
   if (!user) return null;
   const fullName = user.fullName || user.name || 'Kitchen User';
-  const kitchenName = user.kitchenName || user.kitchen || 'North Campus Hostel';
+  const kitchenName = user.kitchenName || user.kitchen || '';
   return {
     ...user,
     fullName,
     name: fullName,
+    kitchenId: user.kitchenId || null,
     kitchenName,
     kitchen: kitchenName,
+    joinCode: user.joinCode ?? null,
   };
 }
 
@@ -36,12 +38,22 @@ export async function loginUser(credentials) {
   return login(credentials);
 }
 
-export async function register({ fullName, name, email, password, role = 'staff' }) {
+export async function register({
+  fullName,
+  name,
+  email,
+  password,
+  role = 'staff',
+  kitchenName,
+  joinCode,
+}) {
   const payload = {
     fullName: (fullName || name || '').trim(),
     email: email.trim(),
     password,
     role,
+    kitchenName: role === 'manager' ? (kitchenName || '').trim() : undefined,
+    joinCode: role === 'staff' ? (joinCode || '').trim().toUpperCase() : undefined,
   };
   if (USE_MOCK) {
     return mockStore.register(payload);
@@ -376,8 +388,39 @@ export async function updatePrices(priceList) {
 }
 
 export async function updateProfile(payload) {
+  const body = { fullName: (payload.fullName || payload.name || '').trim() };
   if (USE_MOCK) {
-    return mockStore.updateProfile(payload);
+    return mockStore.updateProfile(body);
   }
-  return apiClient.put('/profile', payload);
+  const user = await apiClient.put('/profile', body);
+  return normalizeUser(user);
+}
+
+// 11. Kitchen & Team Management (Manager only for mutations & team list)
+export async function getKitchen() {
+  if (USE_MOCK) {
+    return mockStore.getKitchen();
+  }
+  return apiClient.get('/kitchen');
+}
+
+export async function updateKitchen(payload) {
+  if (USE_MOCK) {
+    return mockStore.updateKitchen(payload);
+  }
+  return apiClient.put('/kitchen', payload);
+}
+
+export async function getKitchenTeam() {
+  if (USE_MOCK) {
+    return mockStore.getKitchenTeam();
+  }
+  return apiClient.get('/kitchen/team');
+}
+
+export async function regenerateJoinCode() {
+  if (USE_MOCK) {
+    return mockStore.regenerateJoinCode();
+  }
+  return apiClient.post('/kitchen/regenerate-code', {});
 }

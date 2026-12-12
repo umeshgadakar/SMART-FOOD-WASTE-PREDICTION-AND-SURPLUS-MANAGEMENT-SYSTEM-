@@ -20,11 +20,15 @@ def preview_report(
     ),
     from_date: date | None = Query(default=None, alias="from"),
     to_date: date | None = Query(default=None, alias="to"),
-    _manager: CurrentUser = Depends(require_manager),
+    manager: CurrentUser = Depends(require_manager),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
     return build_report(
-        supabase, report_type=report_type, from_date=from_date, to_date=to_date
+        supabase,
+        kitchen_id=manager.kitchen_id,
+        report_type=report_type,
+        from_date=from_date,
+        to_date=to_date,
     )
 
 
@@ -35,16 +39,20 @@ def export_report_csv(
     ),
     from_date: date | None = Query(default=None, alias="from"),
     to_date: date | None = Query(default=None, alias="to"),
-    _manager: CurrentUser = Depends(require_manager),
+    manager: CurrentUser = Depends(require_manager),
     supabase: Any = Depends(get_supabase),
 ) -> Response:
-    data = build_report(
-        supabase, report_type=report_type, from_date=from_date, to_date=to_date
+    report = build_report(
+        supabase,
+        kitchen_id=manager.kitchen_id,
+        report_type=report_type,
+        from_date=from_date,
+        to_date=to_date,
     )
-    csv_body = report_to_csv(data["columns"], data["rows"])
-    filename = f"freshplate-{report_type}-{today_in_tz().isoformat()}.csv"
+    csv_body = report_to_csv(report)
+    filename = f"freshplate-{report_type}-report-{today_in_tz().isoformat()}.csv"
     return Response(
         content=csv_body,
-        media_type="text/csv",
+        media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

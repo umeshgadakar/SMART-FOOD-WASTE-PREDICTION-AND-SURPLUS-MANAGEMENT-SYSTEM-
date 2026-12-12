@@ -12,13 +12,13 @@ router = APIRouter(prefix="/dishes", tags=["Dishes"])
 
 @router.get("", response_model=list[DishResponse])
 def get_dishes(
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> list[dict[str, Any]]:
-    return list_dishes(supabase)
+    return list_dishes(supabase, current_user.kitchen_id)
 
 
-@router.post("", response_model=DishResponse)
+@router.post("", response_model=DishResponse, status_code=201)
 def add_dish(
     payload: DishCreate,
     current_user: CurrentUser = Depends(get_current_user),
@@ -27,6 +27,7 @@ def add_dish(
     return create_or_get_dish(
         supabase,
         name=payload.name,
+        kitchen_id=current_user.kitchen_id,
         created_by=current_user.id,
         is_custom=True,
     )

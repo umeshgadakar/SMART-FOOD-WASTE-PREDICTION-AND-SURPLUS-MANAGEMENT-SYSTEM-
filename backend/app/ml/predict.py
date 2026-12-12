@@ -6,18 +6,19 @@ import joblib
 import pandas as pd
 
 from app.ml.features import aggregate_daily_meals, build_inference_row
-from app.ml.train import MODEL_PATH
+from app.ml.train import get_model_path
 
 
-@lru_cache(maxsize=2)
-def _load_model_bundle(mtime: float) -> dict[str, Any]:
-    return joblib.load(MODEL_PATH)
+@lru_cache(maxsize=64)
+def _load_model_bundle(path_str: str, mtime: float) -> dict[str, Any]:
+    return joblib.load(path_str)
 
 
-def get_cached_model_bundle() -> dict[str, Any] | None:
-    if not MODEL_PATH.exists():
+def get_cached_model_bundle(kitchen_id: str | None = None) -> dict[str, Any] | None:
+    model_path = get_model_path(kitchen_id)
+    if not model_path.exists():
         return None
-    return _load_model_bundle(MODEL_PATH.stat().st_mtime)
+    return _load_model_bundle(str(model_path), model_path.stat().st_mtime)
 
 
 def _compute_waste_rate_14d(
@@ -84,6 +85,7 @@ def predict_demand(
     kg_per_meal: float = 0.45,
     daily_df: pd.DataFrame | None = None,
     include_breakdown: bool = True,
+    kitchen_id: str | None = None,
 ) -> dict[str, Any]:
     """Predict demand for (target_date, meal_type) without same-day data leakage."""
     if daily_df is None:
@@ -95,7 +97,7 @@ def predict_demand(
         daily_df, target_date, meal_type, special_event
     )
 
-    bundle = get_cached_model_bundle()
+    bundle = get_cached_model_bundle(kitchen_id)
     is_cold_start = prior_dates < 14 or bundle is None
 
     if is_cold_start:

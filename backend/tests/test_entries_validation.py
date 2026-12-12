@@ -82,6 +82,7 @@ def test_staff_cannot_delete_other_users_entry(
     fake_db.store["food_entries"].append(
         {
             "id": "entry-other",
+            "kitchen_id": "kitchen-1",
             "batch_id": "batch-1",
             "entry_date": "2026-12-08",
             "meal_type": "Dinner",

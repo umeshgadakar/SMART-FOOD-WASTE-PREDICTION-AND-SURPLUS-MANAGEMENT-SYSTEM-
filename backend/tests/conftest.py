@@ -125,12 +125,16 @@ class FakeQuery:
 
         if self._op == "upsert":
             items = self._payload if isinstance(self._payload, list) else [self._payload]
-            conflict_key = self._on_conflict or "id"
+            conflict_cols = [c.strip() for c in (self._on_conflict or "id").split(",") if c.strip()]
             out = []
             for item in items:
                 rec = deepcopy(item)
                 idx = next(
-                    (i for i, existing in enumerate(rows) if existing.get(conflict_key) == rec.get(conflict_key)),
+                    (
+                        i
+                        for i, existing in enumerate(rows)
+                        if all(existing.get(col) == rec.get(col) for col in conflict_cols)
+                    ),
                     None,
                 )
                 if idx is not None:
@@ -139,6 +143,8 @@ class FakeQuery:
                 else:
                     if self.table_name != "app_settings" and "id" not in rec:
                         rec["id"] = str(uuid4())
+                    if "created_at" not in rec:
+                        rec["created_at"] = datetime.now(timezone.utc).isoformat()
                     rows.append(rec)
                     out.append(deepcopy(rec))
             return FakeResponse(out)
@@ -172,30 +178,44 @@ class FakeQuery:
 class FakeSupabaseClient:
     def __init__(self) -> None:
         self.store: dict[str, list[dict[str, Any]]] = {
+            "kitchens": [
+                {
+                    "id": "kitchen-1",
+                    "name": "North Campus Hostel",
+                    "join_code": "NCH101",
+                    "alert_threshold_days": 3,
+                    "kg_per_meal": 0.45,
+                    "fallback_price": 60.0,
+                    "baseline_waste_rate": 0.14,
+                    "created_at": "2026-01-01T00:00:00Z",
+                }
+            ],
             "profiles": [
                 {
                     "id": "staff-1",
                     "full_name": "Aarav Sharma",
                     "role": "staff",
-                    "kitchen_name": "North Campus Hostel",
+                    "kitchen_id": "kitchen-1",
+                    "created_at": "2026-01-01T00:00:00Z",
                 },
                 {
                     "id": "mgr-1",
                     "full_name": "Priya Nair",
                     "role": "manager",
-                    "kitchen_name": "North Campus Hostel",
+                    "kitchen_id": "kitchen-1",
+                    "created_at": "2026-01-01T00:00:00Z",
                 },
             ],
             "dishes": [
-                {"id": "dish-rice", "name": "Steamed Rice", "is_custom": False},
-                {"id": "dish-sambar", "name": "Sambar", "is_custom": False},
-                {"id": "dish-chapati", "name": "Chapati", "is_custom": False},
+                {"id": "dish-rice", "kitchen_id": "kitchen-1", "name": "Steamed Rice", "is_custom": False},
+                {"id": "dish-sambar", "kitchen_id": "kitchen-1", "name": "Sambar", "is_custom": False},
+                {"id": "dish-chapati", "kitchen_id": "kitchen-1", "name": "Chapati", "is_custom": False},
             ],
             "food_entries": [],
             "inventory_items": [],
             "item_prices": [
-                {"item_name": "Steamed Rice", "price_per_kg": 55.0},
-                {"item_name": "Sambar", "price_per_kg": 75.0},
+                {"kitchen_id": "kitchen-1", "item_name": "Steamed Rice", "price_per_kg": 55.0},
+                {"kitchen_id": "kitchen-1", "item_name": "Sambar", "price_per_kg": 75.0},
             ],
             "app_settings": [
                 {
@@ -225,7 +245,9 @@ def staff_user() -> CurrentUser:
         id="staff-1",
         full_name="Aarav Sharma",
         role="staff",
+        kitchen_id="kitchen-1",
         kitchen_name="North Campus Hostel",
+        join_code=None,
     )
 
 
@@ -235,7 +257,9 @@ def manager_user() -> CurrentUser:
         id="mgr-1",
         full_name="Priya Nair",
         role="manager",
+        kitchen_id="kitchen-1",
         kitchen_name="North Campus Hostel",
+        join_code="NCH101",
     )
 
 

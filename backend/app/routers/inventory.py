@@ -18,7 +18,7 @@ from app.services.inventory_service import (
     update_inventory_item,
 )
 
-router = APIRouter(prefix="/inventory", tags=["Inventory"])
+router = APIRouter(prefix="/inventory", tags=["Inventory & Expiry Alerts"])
 
 
 @router.get("", response_model=list[InventoryItemResponse])
@@ -26,22 +26,28 @@ def get_inventory(
     search: str | None = Query(default=None),
     status: str | None = Query(default=None),
     sort: str = Query(default="expiry_asc"),
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> list[dict[str, Any]]:
-    return list_inventory(supabase, search=search, status_filter=status, sort_by=sort)
+    return list_inventory(
+        supabase,
+        kitchen_id=current_user.kitchen_id,
+        search=search,
+        status_filter=status,
+        sort_by=sort,
+    )
 
 
 @router.get("/alerts", response_model=InventoryAlertsResponse)
 def inventory_alerts(
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
-    return get_inventory_alerts(supabase)
+    return get_inventory_alerts(supabase, current_user.kitchen_id)
 
 
 @router.post("", response_model=InventoryItemResponse, status_code=201)
-def add_inventory(
+def add_inventory_item(
     payload: InventoryCreate,
     current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
@@ -50,20 +56,19 @@ def add_inventory(
 
 
 @router.put("/{item_id}", response_model=InventoryItemResponse)
-def edit_inventory(
+def edit_inventory_item(
     item_id: str,
     payload: InventoryUpdate,
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
-    return update_inventory_item(supabase, item_id, payload)
+    return update_inventory_item(supabase, item_id, payload, current_user.kitchen_id)
 
 
-@router.delete("/{item_id}")
-def remove_inventory(
+@router.delete("/{item_id}", status_code=204)
+def remove_inventory_item(
     item_id: str,
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
-) -> dict[str, str]:
-    delete_inventory_item(supabase, item_id)
-    return {"deletedId": item_id}
+) -> None:
+    delete_inventory_item(supabase, item_id, current_user.kitchen_id)

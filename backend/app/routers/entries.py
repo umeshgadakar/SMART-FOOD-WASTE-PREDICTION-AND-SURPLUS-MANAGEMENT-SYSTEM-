@@ -21,7 +21,7 @@ from app.services.entries_service import (
     update_entry,
 )
 
-router = APIRouter(prefix="/entries", tags=["Entries"])
+router = APIRouter(prefix="/entries", tags=["Daily Data Entry"])
 
 
 @router.post("/batch", response_model=BatchEntryResponse, status_code=201)
@@ -39,8 +39,8 @@ def create_single_entry(
     current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
-    batch_res = create_batch_entries(supabase, [payload], current_user)
-    return batch_res["entries"][0]
+    res = create_batch_entries(supabase, [payload], current_user)
+    return res["entries"][0]
 
 
 @router.get("", response_model=EntriesPageResponse)
@@ -50,12 +50,13 @@ def get_entries(
     meal_type: str | None = Query(default=None, alias="mealType"),
     dish: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=200, alias="pageSize"),
-    _user: CurrentUser = Depends(get_current_user),
+    page_size: int = Query(default=50, alias="pageSize", ge=1, le=500),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
     return list_entries(
-        supabase=supabase,
+        supabase,
+        kitchen_id=current_user.kitchen_id,
         from_date=from_date,
         to_date=to_date,
         meal_type=meal_type,
@@ -69,10 +70,15 @@ def get_entries(
 def get_grouped_entries(
     from_date: date | None = Query(default=None, alias="from"),
     to_date: date | None = Query(default=None, alias="to"),
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> list[dict[str, Any]]:
-    return list_grouped_entries(supabase, from_date=from_date, to_date=to_date)
+    return list_grouped_entries(
+        supabase,
+        kitchen_id=current_user.kitchen_id,
+        from_date=from_date,
+        to_date=to_date,
+    )
 
 
 @router.put("/{entry_id}", response_model=EntryResponse)
@@ -85,11 +91,10 @@ def edit_entry(
     return update_entry(supabase, entry_id, payload, current_user)
 
 
-@router.delete("/{entry_id}")
+@router.delete("/{entry_id}", status_code=204)
 def remove_entry(
     entry_id: str,
     current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
-) -> dict[str, str]:
+) -> None:
     delete_entry(supabase, entry_id, current_user)
-    return {"deletedId": entry_id}

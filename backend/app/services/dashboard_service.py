@@ -3,7 +3,7 @@ from typing import Any
 
 from app.core.cache import cached_call, run_concurrently
 from app.core.config import today_in_tz
-from app.db.supabase_client import fetch_all_rows
+from app.db.supabase_client import apply_kitchen_scope, fetch_all_rows
 from app.ml.features import MEAL_TYPES, aggregate_daily_meals
 from app.ml.predict import predict_daily_out_of_sample, predict_demand
 from app.services.cost_service import (
@@ -23,16 +23,23 @@ def _pct_change(current: float, previous: float) -> float:
     return round(((current - previous) / previous) * 100.0, 1)
 
 
-def _fetch_dish_map(supabase: Any) -> dict[str, str]:
+def _fetch_dish_map(supabase: Any, kitchen_id: str) -> dict[str, str]:
+    cache_key = f"k:{kitchen_id or 'legacy'}:dishes_id_name_map"
+
     def _load() -> dict[str, str]:
-        res = supabase.table("dishes").select("id, name").execute()
+        q = apply_kitchen_scope(
+            supabase.table("dishes").select("id, name"),
+            kitchen_id,
+        )
+        res = q.execute()
         return {str(r["id"]): r["name"] for r in (res.data or [])}
 
-    return cached_call(supabase, "dishes_id_name_map", _load)
+    return cached_call(supabase, cache_key, _load)
 
 
 def _fetch_entries_range(
     supabase: Any,
+    kitchen_id: str,
     start_date: date,
     end_date: date,
     select_cols: str,
@@ -48,6 +55,7 @@ def _fetch_entries_range(
         gte_val=start_date.isoformat(),
         lte_col="entry_date",
         lte_val=end_date.isoformat(),
+        eq_filters={"kitchen_id": kitchen_id},
     )
     if dishes_by_id is not None:
         for e in rows:
@@ -55,9 +63,9 @@ def _fetch_entries_range(
     return rows
 
 
-def get_dashboard_summary(supabase: Any) -> dict[str, Any]:
+def get_dashboard_summary(supabase: Any, kitchen_id: str) -> dict[str, Any]:
     today = today_in_tz()
-    cache_key = f"dashboard_summary:{today.isoformat()}"
+    cache_key = f"k:{kitchen_id}:dashboard_summary:{today.isoformat()}"
 
     def _load() -> dict[str, Any]:
         tomorrow = today + timedelta(days=1)
@@ -67,11 +75,12 @@ def get_dashboard_summary(supabase: Any) -> dict[str, Any]:
 
         data = run_concurrently(
             {
-                "settings": lambda: get_app_settings(supabase),
-                "price_map": lambda: get_price_map(supabase),
-                "dishes_by_id": lambda: _fetch_dish_map(supabase),
+                "settings": lambda: get_app_settings(supabase, kitchen_id),
+                "price_map": lambda: get_price_map(supabase, kitchen_id),
+                "dishes_by_id": lambda: _fetch_dish_map(supabase, kitchen_id),
                 "entries": lambda: _fetch_entries_range(
                     supabase,
+                    kitchen_id=kitchen_id or None,
                     start_date=history_start,
                     end_date=today,
                     select_cols="entry_date, meal_type, dish_id, quantity_prepared, quantity_consumed, leftover, special_event",
@@ -88,7 +97,9 @@ def get_dashboard_summary(supabase: Any) -> dict[str, Any]:
 
         kg_per_meal = settings["kg_per_meal"]
         default_price = settings["default_price_per_kg"]
-        baseline_rate = compute_baseline_waste_rate(entries, settings, supabase=supabase)
+        baseline_rate = compute_baseline_waste_rate(
+            entries, settings, supabase=supabase, kitchen_id=kitchen_id
+        )
 
         # Pre-aggregate daily meals ONCE instead of repeating inside predict_demand
         daily_df = aggregate_daily_meals(entries, kg_per_meal)
@@ -113,6 +124,7 @@ def get_dashboard_summary(supabase: Any) -> dict[str, Any]:
                     kg_per_meal=kg_per_meal,
                     daily_df=daily_df,
                     include_breakdown=False,
+                    kitchen_id=kitchen_id or None,
                 )
                 total += int(pred["predicted_meals"])
             return total
@@ -211,18 +223,21 @@ def get_dashboard_summary(supabase: Any) -> dict[str, Any]:
     return cached_call(supabase, cache_key, _load)
 
 
-def get_predicted_vs_actual(supabase: Any, days: int = 14) -> list[dict[str, Any]]:
+def get_predicted_vs_actual(
+    supabase: Any, kitchen_id: str, days: int = 14
+) -> list[dict[str, Any]]:
     today = today_in_tz()
-    cache_key = f"dashboard_pva:{today.isoformat()}:{days}"
+    cache_key = f"k:{kitchen_id}:dashboard_pva:{today.isoformat()}:{days}"
 
     def _load() -> list[dict[str, Any]]:
         # Need days + 35 prior days so 4-week same-weekday out-of-sample baseline has full history
         fetch_start = today - timedelta(days=days + 35)
         data = run_concurrently(
             {
-                "settings": lambda: get_app_settings(supabase),
+                "settings": lambda: get_app_settings(supabase, kitchen_id),
                 "entries": lambda: _fetch_entries_range(
                     supabase,
+                    kitchen_id=kitchen_id or None,
                     start_date=fetch_start,
                     end_date=today,
                     select_cols="entry_date, meal_type, quantity_prepared, quantity_consumed, leftover, special_event",
@@ -255,14 +270,17 @@ def get_predicted_vs_actual(supabase: Any, days: int = 14) -> list[dict[str, Any
     return cached_call(supabase, cache_key, _load)
 
 
-def get_waste_by_reason(supabase: Any, days: int = 7) -> list[dict[str, Any]]:
+def get_waste_by_reason(
+    supabase: Any, kitchen_id: str, days: int = 7
+) -> list[dict[str, Any]]:
     today = today_in_tz()
-    cache_key = f"dashboard_reason:{today.isoformat()}:{days}"
+    cache_key = f"k:{kitchen_id}:dashboard_reason:{today.isoformat()}:{days}"
 
     def _load() -> list[dict[str, Any]]:
         start_date = today - timedelta(days=days - 1)
         rows = _fetch_entries_range(
             supabase,
+            kitchen_id=kitchen_id,
             start_date=start_date,
             end_date=today,
             select_cols="waste_reason, leftover",
@@ -278,19 +296,22 @@ def get_waste_by_reason(supabase: Any, days: int = 7) -> list[dict[str, Any]]:
     return cached_call(supabase, cache_key, _load)
 
 
-def get_top_wasted_items(supabase: Any, limit: int = 5) -> list[dict[str, Any]]:
+def get_top_wasted_items(
+    supabase: Any, kitchen_id: str, limit: int = 5
+) -> list[dict[str, Any]]:
     today = today_in_tz()
-    cache_key = f"dashboard_top_items:{today.isoformat()}:{limit}"
+    cache_key = f"k:{kitchen_id}:dashboard_top_items:{today.isoformat()}:{limit}"
 
     def _load() -> list[dict[str, Any]]:
         start_date = today - timedelta(days=13)
         data = run_concurrently(
             {
-                "settings": lambda: get_app_settings(supabase),
-                "price_map": lambda: get_price_map(supabase),
-                "dishes_by_id": lambda: _fetch_dish_map(supabase),
+                "settings": lambda: get_app_settings(supabase, kitchen_id),
+                "price_map": lambda: get_price_map(supabase, kitchen_id),
+                "dishes_by_id": lambda: _fetch_dish_map(supabase, kitchen_id),
                 "rows": lambda: _fetch_entries_range(
                     supabase,
+                    kitchen_id=kitchen_id or None,
                     start_date=start_date,
                     end_date=today,
                     select_cols="dish_id, leftover",
@@ -325,14 +346,17 @@ def get_top_wasted_items(supabase: Any, limit: int = 5) -> list[dict[str, Any]]:
     return cached_call(supabase, cache_key, _load)
 
 
-def get_by_meal_today(supabase: Any) -> list[dict[str, Any]]:
+def get_by_meal_today(supabase: Any, kitchen_id: str) -> list[dict[str, Any]]:
     today = today_in_tz()
-    cache_key = f"dashboard_by_meal:{today.isoformat()}"
+    cache_key = f"k:{kitchen_id}:dashboard_by_meal:{today.isoformat()}"
 
     def _load() -> list[dict[str, Any]]:
         res = (
-            supabase.table("food_entries")
-            .select("meal_type, quantity_prepared, quantity_consumed, leftover")
+            apply_kitchen_scope(
+                supabase.table("food_entries")
+                .select("meal_type, quantity_prepared, quantity_consumed, leftover"),
+                kitchen_id,
+            )
             .eq("entry_date", today.isoformat())
             .execute()
         )
@@ -357,24 +381,26 @@ def get_by_meal_today(supabase: Any) -> list[dict[str, Any]]:
     return cached_call(supabase, cache_key, _load)
 
 
-def get_expiring_soon(supabase: Any, limit: int = 3) -> list[dict[str, Any]]:
-    return list_inventory(supabase, sort_by="expiry_asc")[:limit]
+def get_expiring_soon(
+    supabase: Any, kitchen_id: str, limit: int = 3
+) -> list[dict[str, Any]]:
+    return list_inventory(supabase, kitchen_id, sort_by="expiry_asc")[:limit]
 
 
-def get_top_recommendation(supabase: Any) -> dict[str, Any] | None:
-    insights = generate_insights(supabase)
+def get_top_recommendation(supabase: Any, kitchen_id: str) -> dict[str, Any] | None:
+    insights = generate_insights(supabase, kitchen_id)
     return insights[0] if insights else None
 
 
-def get_alerts_summary(supabase: Any) -> dict[str, Any]:
+def get_alerts_summary(supabase: Any, kitchen_id: str) -> dict[str, Any]:
     today = today_in_tz()
-    cache_key = f"alerts_summary:{today.isoformat()}"
+    cache_key = f"k:{kitchen_id}:alerts_summary:{today.isoformat()}"
 
     def _load() -> dict[str, Any]:
         results = run_concurrently(
             {
-                "alerts": lambda: get_inventory_alerts(supabase),
-                "summary": lambda: get_dashboard_summary(supabase),
+                "alerts": lambda: get_inventory_alerts(supabase, kitchen_id),
+                "summary": lambda: get_dashboard_summary(supabase, kitchen_id),
             }
         )
         return {

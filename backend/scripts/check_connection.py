@@ -89,7 +89,7 @@ def main() -> int:
         finally:
             # 4. Clean up the test entry
             del_res = client.delete(f"{BASE_URL}/entries/{entry_id}", headers=headers)
-            if del_res.status_code == 200:
+            if del_res.status_code in (200, 204):
                 print(f"[OK] Deleted test entry id={entry_id}")
             else:
                 print(f"[WARN] Could not delete test entry ({del_res.status_code}): {del_res.text}")

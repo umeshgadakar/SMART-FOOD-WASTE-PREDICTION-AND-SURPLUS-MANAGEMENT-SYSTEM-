@@ -15,7 +15,12 @@ router = APIRouter(prefix="/analytics", tags=["Analytics"])
 def analytics(
     from_date: date | None = Query(default=None, alias="from"),
     to_date: date | None = Query(default=None, alias="to"),
-    _manager: CurrentUser = Depends(require_manager),
+    manager: CurrentUser = Depends(require_manager),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
-    return get_analytics(supabase, from_date=from_date, to_date=to_date)
+    return get_analytics(
+        supabase,
+        kitchen_id=manager.kitchen_id,
+        from_date=from_date,
+        to_date=to_date,
+    )

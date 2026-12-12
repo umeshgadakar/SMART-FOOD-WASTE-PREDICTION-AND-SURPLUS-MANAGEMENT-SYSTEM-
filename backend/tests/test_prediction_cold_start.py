@@ -16,6 +16,7 @@ def test_prediction_cold_start_fallback_under_14_days(
         fake_db.store["food_entries"].append(
             {
                 "id": f"seed-{offset}",
+                "kitchen_id": "kitchen-1",
                 "batch_id": f"b-{offset}",
                 "entry_date": d.isoformat(),
                 "meal_type": "Lunch",

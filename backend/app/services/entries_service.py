@@ -6,7 +6,11 @@ from app.core.cache import cached_call, clear_data_cache, run_concurrently
 from app.core.config import get_settings, today_in_tz
 from app.core.errors import AppError
 from app.core.security import CurrentUser
-from app.db.supabase_client import fetch_all_rows
+from app.db.supabase_client import (
+    apply_kitchen_scope,
+    fetch_all_rows,
+    with_kitchen_payload,
+)
 from app.ml.train import train_and_record
 from app.schemas.entries import EntryCreate
 from app.services.cost_service import format_dd_mm_yyyy, get_app_settings
@@ -18,20 +22,32 @@ ENTRY_SELECT_COLS = (
 )
 
 
-def _dish_maps(supabase: Any) -> tuple[dict[str, dict], dict[str, str]]:
+def _dish_maps(supabase: Any, kitchen_id: str) -> tuple[dict[str, dict], dict[str, str]]:
+    cache_key = f"k:{kitchen_id or 'legacy'}:dish_maps"
+
     def _load() -> tuple[dict[str, dict], dict[str, str]]:
-        res = supabase.table("dishes").select("id, name, is_custom").execute()
+        q = apply_kitchen_scope(
+            supabase.table("dishes").select("id, name, is_custom"),
+            kitchen_id,
+        )
+        res = q.execute()
         rows = res.data or []
         by_lower_name = {row["name"].strip().lower(): row for row in rows}
         by_id = {str(row["id"]): row["name"] for row in rows}
         return by_lower_name, by_id
 
-    return cached_call(supabase, "dish_maps", _load)
+    return cached_call(supabase, cache_key, _load)
 
 
-def list_dishes(supabase: Any) -> list[dict[str, Any]]:
+def list_dishes(supabase: Any, kitchen_id: str) -> list[dict[str, Any]]:
+    cache_key = f"k:{kitchen_id or 'legacy'}:dishes_list"
+
     def _load() -> list[dict[str, Any]]:
-        res = supabase.table("dishes").select("id, name, is_custom").order("name").execute()
+        q = apply_kitchen_scope(
+            supabase.table("dishes").select("id, name, is_custom"),
+            kitchen_id,
+        )
+        res = q.order("name").execute()
         return [
             {
                 "id": str(r["id"]),
@@ -41,17 +57,18 @@ def list_dishes(supabase: Any) -> list[dict[str, Any]]:
             for r in (res.data or [])
         ]
 
-    return cached_call(supabase, "dishes_list", _load)
+    return cached_call(supabase, cache_key, _load)
 
 
 def create_or_get_dish(
     supabase: Any,
     name: str,
+    kitchen_id: str,
     created_by: str | None = None,
     is_custom: bool = True,
 ) -> dict[str, Any]:
     cleaned = name.strip()
-    by_lower_name, _ = _dish_maps(supabase)
+    by_lower_name, _ = _dish_maps(supabase, kitchen_id)
     existing = by_lower_name.get(cleaned.lower())
     if existing:
         return {
@@ -63,16 +80,19 @@ def create_or_get_dish(
     insert_res = (
         supabase.table("dishes")
         .insert(
-            {
-                "name": cleaned,
-                "is_custom": is_custom,
-                "created_by": created_by,
-            }
+            with_kitchen_payload(
+                {
+                    "name": cleaned,
+                    "is_custom": is_custom,
+                    "created_by": created_by,
+                },
+                kitchen_id,
+            )
         )
         .execute()
     )
     row = (insert_res.data or [])[0]
-    clear_data_cache(supabase)
+    clear_data_cache(supabase, kitchen_id or None)
     return {
         "id": str(row["id"]),
         "name": row["name"],
@@ -105,23 +125,26 @@ def _serialize_entry(row: dict[str, Any], dishes_by_id: dict[str, str]) -> dict[
     }
 
 
-def _maybe_retrain(supabase: Any, new_count: int) -> None:
+def _maybe_retrain(supabase: Any, kitchen_id: str, new_count: int) -> None:
     threshold = get_settings().retrain_every_n_entries
     if threshold <= 0:
         return
     try:
-        count_res = (
-            supabase.table("food_entries")
-            .select("id", count="exact")
-            .limit(1)
-            .execute()
+        q = apply_kitchen_scope(
+            supabase.table("food_entries").select("id", count="exact"),
+            kitchen_id,
         )
+        count_res = q.limit(1).execute()
         total = int(count_res.count or 0)
         prev_bucket = max(0, total - new_count) // threshold
         curr_bucket = total // threshold
         if curr_bucket > prev_bucket and total >= 20:
-            app_settings = get_app_settings(supabase)
-            train_and_record(supabase, kg_per_meal=app_settings["kg_per_meal"])
+            app_settings = get_app_settings(supabase, kitchen_id)
+            train_and_record(
+                supabase,
+                kitchen_id=kitchen_id,
+                kg_per_meal=app_settings["kg_per_meal"],
+            )
     except Exception:
         pass
 
@@ -139,7 +162,8 @@ def create_batch_entries(
             field="entries",
         )
 
-    by_lower_name, by_id = _dish_maps(supabase)
+    kitchen_id = current_user.kitchen_id
+    by_lower_name, by_id = _dish_maps(supabase, kitchen_id)
     by_id = dict(by_id)
 
     seen_keys: dict[tuple[str, str, str], int] = {}
@@ -166,8 +190,10 @@ def create_batch_entries(
             {item.entry_date.isoformat() for _, item, _ in existing_dish_ids_to_check}
         )
         existing_res = (
-            supabase.table("food_entries")
-            .select("entry_date, meal_type, dish_id")
+            apply_kitchen_scope(
+                supabase.table("food_entries").select("entry_date, meal_type, dish_id"),
+                kitchen_id,
+            )
             .in_("entry_date", dates_to_check)
             .execute()
         )
@@ -192,6 +218,7 @@ def create_batch_entries(
         dish_rec = create_or_get_dish(
             supabase,
             item.dish,
+            kitchen_id=kitchen_id,
             created_by=current_user.id,
             is_custom=True,
         )
@@ -200,26 +227,29 @@ def create_batch_entries(
         reason = "None" if leftover == 0 else item.waste_reason
 
         rows_to_insert.append(
-            {
-                "batch_id": batch_id,
-                "entry_date": item.entry_date.isoformat(),
-                "meal_type": item.meal_type,
-                "dish_id": dish_rec["id"],
-                "quantity_prepared": round(item.quantity_prepared, 2),
-                "quantity_consumed": round(item.quantity_consumed, 2),
-                "waste_reason": reason,
-                "special_event": item.special_event,
-                "notes": item.notes.strip(),
-                "created_by": current_user.id,
-            }
+            with_kitchen_payload(
+                {
+                    "batch_id": batch_id,
+                    "entry_date": item.entry_date.isoformat(),
+                    "meal_type": item.meal_type,
+                    "dish_id": dish_rec["id"],
+                    "quantity_prepared": round(item.quantity_prepared, 2),
+                    "quantity_consumed": round(item.quantity_consumed, 2),
+                    "waste_reason": reason,
+                    "special_event": item.special_event,
+                    "notes": item.notes.strip(),
+                    "created_by": current_user.id,
+                },
+                kitchen_id,
+            )
         )
 
     insert_res = supabase.table("food_entries").insert(rows_to_insert).execute()
     inserted_rows = insert_res.data or []
     serialized = [_serialize_entry(r, by_id) for r in inserted_rows]
 
-    clear_data_cache(supabase)
-    _maybe_retrain(supabase, len(serialized))
+    clear_data_cache(supabase, kitchen_id or None)
+    _maybe_retrain(supabase, kitchen_id, len(serialized))
 
     return {
         "batch_id": batch_id,
@@ -230,6 +260,7 @@ def create_batch_entries(
 
 def list_entries(
     supabase: Any,
+    kitchen_id: str,
     from_date: date | None = None,
     to_date: date | None = None,
     meal_type: str | None = None,
@@ -237,8 +268,11 @@ def list_entries(
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
-    by_lower_name, by_id = _dish_maps(supabase)
-    query = supabase.table("food_entries").select(ENTRY_SELECT_COLS, count="exact")
+    by_lower_name, by_id = _dish_maps(supabase, kitchen_id)
+    query = apply_kitchen_scope(
+        supabase.table("food_entries").select(ENTRY_SELECT_COLS, count="exact"),
+        kitchen_id,
+    )
 
     if from_date:
         query = query.gte("entry_date", from_date.isoformat())
@@ -270,17 +304,19 @@ def list_entries(
 
 def list_grouped_entries(
     supabase: Any,
+    kitchen_id: str,
     from_date: date | None = None,
     to_date: date | None = None,
 ) -> list[dict[str, Any]]:
-    # Default to last 30 days when no explicit date window is requested
     effective_from = from_date or (today_in_tz() - timedelta(days=30))
-    cache_key = f"entries_grouped:{effective_from.isoformat()}:{to_date.isoformat() if to_date else ''}"
+    cache_key = (
+        f"k:{kitchen_id or 'legacy'}:entries_grouped:{effective_from.isoformat()}:{to_date.isoformat() if to_date else ''}"
+    )
 
     def _load() -> list[dict[str, Any]]:
         results = run_concurrently(
             {
-                "dishes": lambda: _dish_maps(supabase),
+                "dishes": lambda: _dish_maps(supabase, kitchen_id),
                 "rows": lambda: fetch_all_rows(
                     supabase,
                     "food_entries",
@@ -293,6 +329,7 @@ def list_grouped_entries(
                     gte_val=effective_from.isoformat(),
                     lte_col="entry_date" if to_date else None,
                     lte_val=to_date.isoformat() if to_date else None,
+                    eq_filters={"kitchen_id": kitchen_id},
                 ),
             }
         )
@@ -341,10 +378,12 @@ def update_entry(
     patch: EntryCreate,
     current_user: CurrentUser,
 ) -> dict[str, Any]:
+    kitchen_id = current_user.kitchen_id
     existing_res = (
-        supabase.table("food_entries")
-        .select("id, created_by")
-        .eq("id", entry_id)
+        apply_kitchen_scope(
+            supabase.table("food_entries").select("id, created_by").eq("id", entry_id),
+            kitchen_id,
+        )
         .limit(1)
         .execute()
     )
@@ -361,12 +400,18 @@ def update_entry(
         )
 
     dish_rec = create_or_get_dish(
-        supabase, patch.dish, created_by=current_user.id, is_custom=True
+        supabase,
+        patch.dish,
+        kitchen_id=kitchen_id,
+        created_by=current_user.id,
+        is_custom=True,
     )
 
     dup_res = (
-        supabase.table("food_entries")
-        .select("id")
+        apply_kitchen_scope(
+            supabase.table("food_entries").select("id"),
+            kitchen_id,
+        )
         .eq("entry_date", patch.entry_date.isoformat())
         .eq("meal_type", patch.meal_type)
         .eq("dish_id", dish_rec["id"])
@@ -385,25 +430,28 @@ def update_entry(
     reason = "None" if leftover == 0 else patch.waste_reason
 
     upd_res = (
-        supabase.table("food_entries")
-        .update(
-            {
-                "entry_date": patch.entry_date.isoformat(),
-                "meal_type": patch.meal_type,
-                "dish_id": dish_rec["id"],
-                "quantity_prepared": round(patch.quantity_prepared, 2),
-                "quantity_consumed": round(patch.quantity_consumed, 2),
-                "waste_reason": reason,
-                "special_event": patch.special_event,
-                "notes": patch.notes.strip(),
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }
+        apply_kitchen_scope(
+            supabase.table("food_entries")
+            .update(
+                {
+                    "entry_date": patch.entry_date.isoformat(),
+                    "meal_type": patch.meal_type,
+                    "dish_id": dish_rec["id"],
+                    "quantity_prepared": round(patch.quantity_prepared, 2),
+                    "quantity_consumed": round(patch.quantity_consumed, 2),
+                    "waste_reason": reason,
+                    "special_event": patch.special_event,
+                    "notes": patch.notes.strip(),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            .eq("id", entry_id),
+            kitchen_id,
         )
-        .eq("id", entry_id)
         .execute()
     )
-    clear_data_cache(supabase)
-    _, by_id = _dish_maps(supabase)
+    clear_data_cache(supabase, kitchen_id or None)
+    _, by_id = _dish_maps(supabase, kitchen_id)
     return _serialize_entry((upd_res.data or [])[0], by_id)
 
 
@@ -412,10 +460,12 @@ def delete_entry(
     entry_id: str,
     current_user: CurrentUser,
 ) -> None:
+    kitchen_id = current_user.kitchen_id
     existing_res = (
-        supabase.table("food_entries")
-        .select("id, created_by")
-        .eq("id", entry_id)
+        apply_kitchen_scope(
+            supabase.table("food_entries").select("id, created_by").eq("id", entry_id),
+            kitchen_id,
+        )
         .limit(1)
         .execute()
     )
@@ -431,5 +481,8 @@ def delete_entry(
             code="forbidden",
         )
 
-    supabase.table("food_entries").delete().eq("id", entry_id).execute()
-    clear_data_cache(supabase)
+    apply_kitchen_scope(
+        supabase.table("food_entries").delete().eq("id", entry_id),
+        kitchen_id,
+    ).execute()
+    clear_data_cache(supabase, kitchen_id or None)

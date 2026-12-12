@@ -110,12 +110,13 @@ export default function AppLayout() {
       {/* Thin top maroon announcement strip (sticky full width above sidebar & content) */}
       <div className="no-print sticky top-0 z-40 flex min-h-[34px] items-center justify-center bg-maroon px-4 py-1.5 text-center text-[11px] font-medium tracking-[0.18em] text-cream">
         <span className="num-tabular truncate uppercase">
+          {displayKitchen ? `${displayKitchen} · ` : ''}
           {alertCount > 0
             ? `${alertCount} item${alertCount === 1 ? '' : 's'} expiring soon`
             : 'All stock items fresh'}
           {alertsSummary.predictedDemandTomorrowMeals > 0
             ? ` · Tomorrow's predicted demand: ${alertsSummary.predictedDemandTomorrowMeals} meals`
-            : ` · ${displayKitchen}`}
+            : ''}
         </span>
       </div>
 

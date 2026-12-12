@@ -10,7 +10,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
 
 from app.core.errors import AppError
-from app.db.supabase_client import fetch_all_rows
+from app.db.supabase_client import apply_kitchen_scope, fetch_all_rows
 from app.ml.features import (
     FEATURE_COLUMNS,
     MEAL_TYPES,
@@ -20,6 +20,13 @@ from app.ml.features import (
 
 MODEL_STORE_DIR = Path(__file__).resolve().parent / "model_store"
 MODEL_PATH = MODEL_STORE_DIR / "demand_model.joblib"
+
+
+def get_model_path(kitchen_id: str | None = None) -> Path:
+    if kitchen_id:
+        safe_id = str(kitchen_id).replace("/", "_").replace("\\", "_")
+        return MODEL_STORE_DIR / f"demand_model_{safe_id}.joblib"
+    return MODEL_PATH
 
 FACTOR_GROUPS = {
     "Weekday": ["day_of_week", "is_weekend"],
@@ -92,6 +99,7 @@ def _baseline_same_weekday_predictions(
 def train_demand_model(
     entries: list[dict],
     kg_per_meal: float = 0.45,
+    kitchen_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Train candidate models on chronological split and return (bundle, run_metrics)."""
     daily_df = aggregate_daily_meals(entries, kg_per_meal)
@@ -187,10 +195,11 @@ def train_demand_model(
         "trained_at": trained_at,
     }
 
+    target_path = get_model_path(kitchen_id)
     MODEL_STORE_DIR.mkdir(parents=True, exist_ok=True)
-    joblib.dump(bundle, MODEL_PATH)
+    joblib.dump(bundle, target_path)
 
-    metrics = {
+    metrics: dict[str, Any] = {
         "trained_at": trained_at,
         "model_name": best_name,
         "mae": round(best_mae, 3),
@@ -200,21 +209,34 @@ def train_demand_model(
         "rows_used": int(len(feat_df)),
         "is_active": True,
     }
+    if kitchen_id:
+        metrics["kitchen_id"] = str(kitchen_id)
     return bundle, metrics
 
 
-def train_and_record(supabase: Any, kg_per_meal: float = 0.45) -> dict[str, Any]:
-    """Fetch food entries, train the demand model, save artifact and model_runs row."""
+def train_and_record(
+    supabase: Any,
+    kitchen_id: str,
+    kg_per_meal: float = 0.45,
+) -> dict[str, Any]:
+    """Fetch kitchen food entries, train its demand model, save artifact and model_runs row."""
+    scoped_kid = kitchen_id or None
     entries = fetch_all_rows(
         supabase,
         "food_entries",
         select="entry_date, meal_type, quantity_prepared, quantity_consumed, leftover, special_event",
         order_col="entry_date",
         desc=False,
+        eq_filters={"kitchen_id": scoped_kid} if scoped_kid else None,
     )
-    _, metrics = train_demand_model(entries, kg_per_meal=kg_per_meal)
+    _, metrics = train_demand_model(
+        entries, kg_per_meal=kg_per_meal, kitchen_id=scoped_kid
+    )
 
-    supabase.table("model_runs").update({"is_active": False}).eq("is_active", True).execute()
+    q = apply_kitchen_scope(
+        supabase.table("model_runs").update({"is_active": False}), scoped_kid
+    )
+    q.eq("is_active", True).execute()
     insert_res = supabase.table("model_runs").insert(metrics).execute()
     rows = insert_res.data or []
     return rows[0] if rows else metrics

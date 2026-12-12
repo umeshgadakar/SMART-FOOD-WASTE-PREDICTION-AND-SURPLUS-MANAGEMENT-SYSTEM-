@@ -79,7 +79,47 @@ DEMO_USERS = [
 ]
 
 
-def _ensure_user(supabase: Any, spec: dict[str, str]) -> str:
+def _ensure_kitchen(supabase: Any) -> dict[str, Any]:
+    """Ensure the North Campus Hostel demo kitchen exists and return it."""
+    existing = (
+        supabase.table("kitchens")
+        .select("id, name, join_code")
+        .eq("name", "North Campus Hostel")
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if existing:
+        k_id = str(existing[0]["id"])
+        supabase.table("kitchens").update(
+            {
+                "alert_threshold_days": 3,
+                "kg_per_meal": 0.45,
+                "fallback_price": 60.0,
+                "baseline_waste_rate": 0.14,
+            }
+        ).eq("id", k_id).execute()
+        return existing[0]
+
+    created = (
+        supabase.table("kitchens")
+        .insert(
+            {
+                "name": "North Campus Hostel",
+                "join_code": "NCH101",
+                "alert_threshold_days": 3,
+                "kg_per_meal": 0.45,
+                "fallback_price": 60.0,
+                "baseline_waste_rate": 0.14,
+            }
+        )
+        .execute()
+    )
+    return (created.data or [])[0]
+
+
+def _ensure_user(supabase: Any, spec: dict[str, str], kitchen_id: str) -> str:
     """Create or fetch Supabase Auth user and ensure matching profiles row."""
     existing_users = supabase.auth.admin.list_users()
     user_list = getattr(existing_users, "users", existing_users) or []
@@ -100,6 +140,9 @@ def _ensure_user(supabase: Any, spec: dict[str, str]) -> str:
                     "full_name": spec["full_name"],
                     "role": spec["role"],
                 },
+                "app_metadata": {
+                    "kitchen_id": kitchen_id,
+                },
             }
         )
         user_id = str(created.user.id)
@@ -109,42 +152,48 @@ def _ensure_user(supabase: Any, spec: dict[str, str]) -> str:
             "id": user_id,
             "full_name": spec["full_name"],
             "role": spec["role"],
-            "kitchen_name": spec["kitchen_name"],
+            "kitchen_id": kitchen_id,
         }
     ).execute()
     return user_id
 
 
-def _seed_dishes_and_prices(supabase: Any) -> dict[str, str]:
-    dish_rows = [
-        {"name": name, "is_custom": False} for name in DISH_PRICES_INR.keys()
+def _seed_dishes_and_prices(supabase: Any, kitchen_id: str) -> dict[str, str]:
+    existing_dishes = (
+        supabase.table("dishes")
+        .select("id, name")
+        .eq("kitchen_id", kitchen_id)
+        .execute()
+        .data
+        or []
+    )
+    existing_names = {r["name"].strip().lower() for r in existing_dishes}
+    missing_dishes = [
+        {"kitchen_id": kitchen_id, "name": name, "is_custom": False}
+        for name in DISH_PRICES_INR
+        if name.lower() not in existing_names
     ]
-    supabase.table("dishes").upsert(dish_rows, on_conflict="name").execute()
+    if missing_dishes:
+        supabase.table("dishes").insert(missing_dishes).execute()
 
     price_rows = [
-        {"item_name": name, "price_per_kg": price}
+        {"kitchen_id": kitchen_id, "item_name": name, "price_per_kg": price}
         for name, price in DISH_PRICES_INR.items()
     ]
-    supabase.table("item_prices").upsert(price_rows, on_conflict="item_name").execute()
+    supabase.table("item_prices").upsert(
+        price_rows, on_conflict="kitchen_id,item_name"
+    ).execute()
 
-    dishes_res = supabase.table("dishes").select("id, name").execute()
+    dishes_res = (
+        supabase.table("dishes")
+        .select("id, name")
+        .eq("kitchen_id", kitchen_id)
+        .execute()
+    )
     return {r["name"]: str(r["id"]) for r in (dishes_res.data or [])}
 
 
-def _seed_settings(supabase: Any) -> None:
-    supabase.table("app_settings").upsert(
-        {
-            "id": 1,
-            "alert_threshold_days": 3,
-            "kg_per_meal": 0.45,
-            "default_price_per_kg": 60.0,
-            "baseline_waste_rate": 0.14,
-        },
-        on_conflict="id",
-    ).execute()
-
-
-def _seed_inventory(supabase: Any, manager_id: str) -> None:
+def _seed_inventory(supabase: Any, kitchen_id: str, manager_id: str) -> None:
     today = today_in_tz()
     # 15 items; 7 items within threshold (< 3 days left, including expired/today)
     items = [
@@ -165,9 +214,10 @@ def _seed_inventory(supabase: Any, manager_id: str) -> None:
         ("Sona Masoori Rice", 140.0, "kg", -8, 14),
     ]
 
-    supabase.table("inventory_items").delete().neq("item_name", "__none__").execute()
+    supabase.table("inventory_items").delete().eq("kitchen_id", kitchen_id).execute()
     rows = [
         {
+            "kitchen_id": kitchen_id,
             "item_name": name,
             "quantity": qty,
             "unit": unit,
@@ -182,6 +232,7 @@ def _seed_inventory(supabase: Any, manager_id: str) -> None:
 
 def _seed_food_entries(
     supabase: Any,
+    kitchen_id: str,
     dishes_by_name: dict[str, str],
     staff_id: str,
     manager_id: str,
@@ -191,8 +242,8 @@ def _seed_food_entries(
     start_date = today - timedelta(days=90)
     end_date = today - timedelta(days=1)
 
-    # Clear existing entries so seed can run idempotently
-    supabase.table("food_entries").delete().neq("meal_type", "__none__").execute()
+    # Clear existing entries only for this kitchen so seed can run idempotently
+    supabase.table("food_entries").delete().eq("kitchen_id", kitchen_id).execute()
 
     entries_to_insert: list[dict[str, Any]] = []
     curr = start_date
@@ -244,6 +295,7 @@ def _seed_food_entries(
 
                 entries_to_insert.append(
                     {
+                        "kitchen_id": kitchen_id,
                         "batch_id": batch_id,
                         "entry_date": curr.isoformat(),
                         "meal_type": meal_type,
@@ -277,16 +329,22 @@ def main() -> None:
     supabase = get_supabase()
     print("Seeding FreshPlate database...")
 
-    staff_id = _ensure_user(supabase, DEMO_USERS[0])
-    manager_id = _ensure_user(supabase, DEMO_USERS[1])
-    _seed_settings(supabase)
-    dishes_by_name = _seed_dishes_and_prices(supabase)
-    _seed_inventory(supabase, manager_id)
-    inserted_entries = _seed_food_entries(supabase, dishes_by_name, staff_id, manager_id)
+    kitchen = _ensure_kitchen(supabase)
+    kitchen_id = str(kitchen["id"])
+    staff_id = _ensure_user(supabase, DEMO_USERS[0], kitchen_id)
+    manager_id = _ensure_user(supabase, DEMO_USERS[1], kitchen_id)
+    dishes_by_name = _seed_dishes_and_prices(supabase, kitchen_id)
+    _seed_inventory(supabase, kitchen_id, manager_id)
+    inserted_entries = _seed_food_entries(
+        supabase, kitchen_id, dishes_by_name, staff_id, manager_id
+    )
 
-    print(f"Seeded {len(dishes_by_name)} dishes, 15 inventory items, and {inserted_entries} food entries.")
+    print(
+        f"Seeded kitchen '{kitchen['name']}' (join code: {kitchen['join_code']}): "
+        f"{len(dishes_by_name)} dishes, 15 inventory items, and {inserted_entries} food entries."
+    )
     print("Training initial demand forecasting model...")
-    metrics = train_and_record(supabase, kg_per_meal=0.45)
+    metrics = train_and_record(supabase, kitchen_id=kitchen_id, kg_per_meal=0.45)
     print(
         f"Model trained: {metrics['model_name']} | MAE={metrics['mae']} (baseline {metrics['baseline_mae']}) "
         f"| RMSE={metrics['rmse']} (baseline {metrics['baseline_rmse']})"

@@ -12,7 +12,7 @@ router = APIRouter(prefix="/alerts", tags=["Alerts"])
 
 @router.get("/summary", response_model=AlertsSummaryResponse)
 def alerts_summary(
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user),
     supabase: Any = Depends(get_supabase),
 ) -> dict[str, Any]:
-    return get_alerts_summary(supabase)
+    return get_alerts_summary(supabase, current_user.kitchen_id)

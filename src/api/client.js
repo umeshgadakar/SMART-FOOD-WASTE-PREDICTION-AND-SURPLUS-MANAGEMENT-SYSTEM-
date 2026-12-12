@@ -1,6 +1,5 @@
-const BASE_URL = (
-  import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1'
-).replace(/\/+$/, '');
+const BASE_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const REQUEST_TIMEOUT_MS = 60000;
 
 export const TOKEN_STORAGE_KEY = 'fp_access_token';
 export const USER_STORAGE_KEY = 'fp_user';
@@ -31,6 +30,13 @@ export class ApiError extends Error {
 }
 
 function buildUrl(path, params) {
+  if (!BASE_URL) {
+    throw new ApiError({
+      message: 'VITE_API_URL is not configured. Check your frontend .env settings.',
+      status: 0,
+      code: 'config_error',
+    });
+  }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = new URL(`${BASE_URL}${normalizedPath}`);
   if (params) {
@@ -52,6 +58,7 @@ export async function apiRequest(
     headers = {},
     responseType = 'json',
     skipAuthRedirect = false,
+    timeoutMs = REQUEST_TIMEOUT_MS,
   } = {}
 ) {
   const token = getStoredToken();
@@ -64,12 +71,17 @@ export async function apiRequest(
     requestHeaders.Authorization = `Bearer ${token}`;
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
   let response;
   try {
-    response = await fetch(buildUrl(path, params), {
+    const requestUrl = buildUrl(path, params);
+    response = await fetch(requestUrl, {
       method,
       headers: requestHeaders,
       cache: 'no-store',
+      signal: controller.signal,
       body:
         body === undefined
           ? undefined
@@ -77,12 +89,24 @@ export async function apiRequest(
           ? body
           : JSON.stringify(body),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    if (err?.name === 'AbortError') {
+      throw new ApiError({
+        message: 'The server is waking up, please wait a moment and try again.',
+        status: 408,
+        code: 'timeout_error',
+      });
+    }
     throw new ApiError({
       message: 'Cannot reach the server. Please check that the backend is running.',
       status: 0,
       code: 'network_error',
     });
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (response.status === 401) {
@@ -117,14 +141,24 @@ export async function apiRequest(
 
   if (!response.ok) {
     let payload = {};
+    let fallbackDetail = response.statusText || `HTTP ${response.status} request failed.`;
     try {
-      payload = await response.json();
+      const rawText = await response.text();
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText);
+        } catch {
+          if (!rawText.trim().startsWith('<')) {
+            fallbackDetail = rawText.trim();
+          }
+        }
+      }
     } catch {
-      payload = { detail: response.statusText || 'Request failed' };
+      // ignore body read failure
     }
 
     throw new ApiError({
-      message: payload.detail || 'Something went wrong. Please try again.',
+      message: payload.detail || payload.message || fallbackDetail,
       field: payload.field ?? null,
       index: payload.index ?? null,
       status: response.status,

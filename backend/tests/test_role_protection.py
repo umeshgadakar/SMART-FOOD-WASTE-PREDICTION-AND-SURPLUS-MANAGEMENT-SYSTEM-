@@ -27,6 +27,9 @@ def test_staff_cannot_access_manager_routes(staff_client: TestClient) -> None:
             [{"itemName": "Steamed Rice", "pricePerKg": 55}],
         ),
         ("POST", "/api/v1/model/retrain", None),
+        ("PUT", "/api/v1/kitchen", {"name": "Tampered Kitchen"}),
+        ("GET", "/api/v1/kitchen/team", None),
+        ("POST", "/api/v1/kitchen/regenerate-code", None),
     ]
     for method, url, payload in manager_routes:
         res = staff_client.request(method, url, json=payload)

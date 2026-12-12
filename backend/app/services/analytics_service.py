@@ -5,7 +5,7 @@ import pandas as pd
 
 from app.core.cache import cached_call, run_concurrently
 from app.core.config import today_in_tz
-from app.db.supabase_client import fetch_all_rows
+from app.db.supabase_client import apply_kitchen_scope, fetch_all_rows
 from app.services.cost_service import (
     compute_baseline_waste_rate,
     compute_meals_saved,
@@ -17,21 +17,28 @@ from app.services.cost_service import (
 
 def get_analytics(
     supabase: Any,
+    kitchen_id: str,
     from_date: date | None = None,
     to_date: date | None = None,
 ) -> dict[str, Any]:
     today = today_in_tz()
     start = from_date or (today - timedelta(days=29))
     end = to_date or today
-    cache_key = f"analytics:{start.isoformat()}:{end.isoformat()}"
+    cache_key = f"k:{kitchen_id}:analytics:{start.isoformat()}:{end.isoformat()}"
 
     def _load() -> dict[str, Any]:
         data = run_concurrently(
             {
-                "settings": lambda: get_app_settings(supabase),
-                "price_map": lambda: get_price_map(supabase),
+                "settings": lambda: get_app_settings(supabase, kitchen_id),
+                "price_map": lambda: get_price_map(supabase, kitchen_id),
                 "dishes": lambda: (
-                    supabase.table("dishes").select("id, name").execute().data or []
+                    apply_kitchen_scope(
+                        supabase.table("dishes").select("id, name"),
+                        kitchen_id,
+                    )
+                    .execute()
+                    .data
+                    or []
                 ),
                 "filtered": lambda: fetch_all_rows(
                     supabase,
@@ -43,6 +50,7 @@ def get_analytics(
                     gte_val=start.isoformat(),
                     lte_col="entry_date",
                     lte_val=end.isoformat(),
+                    eq_filters={"kitchen_id": kitchen_id},
                 ),
             }
         )
@@ -53,7 +61,9 @@ def get_analytics(
         kg_per_meal = settings["kg_per_meal"]
         dishes_by_id = {str(r["id"]): r["name"] for r in data["dishes"]}
         filtered = data["filtered"]
-        baseline_rate = compute_baseline_waste_rate(filtered, settings, supabase=supabase)
+        baseline_rate = compute_baseline_waste_rate(
+            filtered, settings, supabase=supabase, kitchen_id=kitchen_id
+        )
 
         if not filtered:
             return {

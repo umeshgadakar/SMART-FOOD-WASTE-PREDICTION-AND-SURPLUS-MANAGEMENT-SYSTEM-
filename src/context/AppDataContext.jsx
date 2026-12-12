@@ -3,6 +3,7 @@ import {
   getAlertsSummary,
   getPrices,
   getSettings,
+  updateKitchen as apiUpdateKitchen,
   updatePrices as apiUpdatePrices,
   updateSettings as apiUpdateSettings,
 } from '../api/mockApi';
@@ -14,11 +15,11 @@ const DEFAULT_SETTINGS = {
   alertThresholdDays: 3,
   kgPerMeal: 0.45,
   defaultPricePerKg: 60,
-  kitchenName: 'North Campus Hostel',
+  kitchenName: '',
 };
 
 export function AppDataProvider({ children }) {
-  const { token, user } = useAuth();
+  const { token, user, updateUserKitchen } = useAuth();
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [itemPrices, setItemPrices] = useState({});
   const [alertsSummary, setAlertsSummary] = useState({
@@ -81,6 +82,21 @@ export function AppDataProvider({ children }) {
     return updated;
   };
 
+  const saveKitchen = async (patch) => {
+    const updated = await apiUpdateKitchen(patch);
+    setSettings((prev) => ({
+      ...prev,
+      kitchenName: updated.name,
+      alertThresholdDays: updated.alertThresholdDays,
+      kgPerMeal: updated.kgPerMeal,
+      defaultPricePerKg: updated.defaultPricePerKg,
+    }));
+    updateUserKitchen({ name: updated.name, joinCode: updated.joinCode });
+    await refreshAlerts();
+    setDashboardRefreshKey((k) => k + 1);
+    return updated;
+  };
+
   const savePrices = async (priceList) => {
     const updatedList = await apiUpdatePrices(priceList);
     const priceMap = {};
@@ -103,6 +119,7 @@ export function AppDataProvider({ children }) {
         refreshAlerts,
         refreshDashboardData,
         saveSettings,
+        saveKitchen,
         savePrices,
       }}
     >
